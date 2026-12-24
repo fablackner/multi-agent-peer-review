@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# Run external coding agents as reviewers over the .reviews/ folder protocol.
+# Works with bash 3.2+ and git; no other dependencies.
+set -euo pipefail
+
+SKILL_FILE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/SKILL.md"
+
+# --- Agents -----------------------------------------------------------------
+# To add one: append its code to AGENTS and add a line to agent_info and agent_cmd.
+
+AGENTS="cdx cla agy"
+
+agent_info() { # code -> "binary|display name"
+  case "$1" in
+    cdx) echo "codex|Codex" ;;
+    cla) echo "claude|Claude Code" ;;
+    agy) echo "agy|Antigravity" ;;
+    *) return 1 ;;
+  esac
+}
+
+agent_cmd() { # code prompt -> sets CMD
+  case "$1" in
+    cdx) CMD=(codex exec --ephemeral -s workspace-write -C "$REPO_ROOT" "$2") ;;
+    cla) CMD=(claude -p --no-session-persistence --permission-mode acceptEdits
+              --permission-prompts none --allowedTools "Read,Glob,Grep,Write,Edit,Bash" -- "$2") ;;
+    agy) CMD=(agy --mode auto -p "$2") ;;
+  esac
+}
+
+# --- Helpers ----------------------------------------------------------------
+
+usage() {
+  cat <<'USAGE'
+Usage: peer-review [OPTIONS]
+
+Run external code reviewers in parallel on the current git repository.
+
+Options:
+  --reviewers LIST  Comma-separated codes: cdx (Codex), cla (Claude Code),
+                    agy (Antigravity). Default: every installed one
+  --self CODE       Your own code; left out of the default reviewers
+  --recheck         Only re-invoke reviewers whose open findings have a new reply
+  --target REF      Git ref or range to review (default: uncommitted work, else HEAD)
+  --status          List open findings; exit 0 if there are none, else 1
+  --dry-run         Print the commands without running them
+  -h, --help        Show this help
+
+Exit codes: 0 ok, 1 reviewer failed, 2 usage error, 3 repository was modified
+USAGE
+}
+
+die() { echo "Error: $1" >&2; exit 2; }
+contains() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
+is_agent() { [ -n "$1" ] && agent_info "$1" >/dev/null; }
+agent_bin() { local i; i="$(agent_info "$1")"; echo "${i%%|*}"; }
+agent_name() { local i; i="$(agent_info "$1")"; echo "${i#*|}"; }
+is_installed() { command -v "$(agent_bin "$1")" >/dev/null 2>&1; }
+
+latest_md() { # dir -> name of its highest-numbered .md file
+  local f last=""
+  for f in "$1"/*.md; do [ -f "$f" ] && last="${f##*/}"; done
+  echo "$last"
+}
+
+print_status() {
+  local req dir base code latest turn count=0
+  for req in .reviews/OPEN_request_*/; do
+    [ -d "$req" ] || continue
+    req="${req%/}"
+    echo "REQUEST ${req##*/}"
+    for dir in "$req"/OPEN_*/; do
+      [ -d "$dir" ] || continue
+      dir="${dir%/}"; base="${dir##*/}"; code="${base#OPEN_}"; code="${code%%_*}"
+      latest="$(latest_md "$dir")"
+      case "$latest" in
+        *_review.md) turn="implementor's turn" ;;
+        *_reply.md) turn="reviewer's turn: $code" ;;
+        *) turn="no review file" ;;
+      esac
+      echo "  $base (${latest:-empty}, $turn)"
+      count=$((count + 1))
+    done
+  done
+  echo "Open findings: $count"
+  [ "$count" -eq 0 ]
+}
+
+fingerprint() { # hash of everything git can see
+  {
+    git rev-parse HEAD
+    git status --porcelain=v1 --untracked-files=all
+    git diff --cached --binary HEAD
+    git diff --binary HEAD
+    git ls-files -z --others --exclude-standard | while IFS= read -r -d '' f; do
+      printf '%s\n' "$f"
+      if [ -L "$f" ]; then readlink "$f"; elif [ -f "$f" ]; then git hash-object --no-filters -- "$f"; fi
+    done
+  } | git hash-object --stdin
+}
+
+ignore_reviews() { # keep .reviews/ out of git without touching tracked files
+  git check-ignore -q .reviews/x && return 0
+  local exclude
+  exclude="$(git rev-parse --git-path info/exclude)"
+  mkdir -p "$(dirname "$exclude")"
+  printf '\n.reviews/\n' >>"$exclude"
+  echo "Added .reviews/ to $exclude"
+}
+
+build_prompt() {
+  local who
+  who="$(agent_name "$1") ($1)"
+  if [ "$RECHECK" -eq 1 ]; then
+    echo "You are rechecking replies as reviewer ${who}. Read the Reviewer section of ${SKILL_FILE}, then check your ${REQ_DIR}/OPEN_${1}_* folders whose latest file is a *_reply.md. Leave repo code and request.md untouched. Do not run peer-review yourself."
+  else
+    echo "You are reviewing as reviewer ${who}. Read the Reviewer section of ${SKILL_FILE} and ${REQ_DIR}/request.md (what the user wanted), then review ${TARGET:-the uncommitted work, or HEAD if the tree is clean}. Put your review folders inside ${REQ_DIR}/. Leave repo code and request.md untouched. Do not run peer-review yourself."
+  fi
+}
+
+# --- Arguments --------------------------------------------------------------
+
+REVIEWERS="" SELF="" TARGET="" RECHECK=0 STATUS=0 DRY_RUN=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --reviewers=*|--self=*|--target=*) opt="${1%%=*}"; val="${1#*=}"; shift; set -- "$opt" "$val" "$@" ;;
+  esac
+  case "$1" in
+    --reviewers|--self|--target)
+      [ -n "${2:-}" ] || die "$1 requires a value"
+      case "$1" in --reviewers) REVIEWERS="$2" ;; --self) SELF="$2" ;; --target) TARGET="$2" ;; esac
+      shift 2 ;;
+    --recheck) RECHECK=1; shift ;;
+    --status) STATUS=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; die "unknown option: $1" ;;
+  esac
+done
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || die "not inside a git repository"
+cd "$REPO_ROOT"
+
+if [ "$STATUS" -eq 1 ]; then print_status; exit; fi
+
+git rev-parse -q --verify HEAD >/dev/null || die "the repository has no commits yet"
+[ -z "$SELF" ] || is_agent "$SELF" || die "unknown agent code: $SELF (known: $AGENTS)"
+
+REQUESTED=""
+for code in $(printf '%s' "$REVIEWERS" | tr ',' ' '); do
+  is_agent "$code" || die "unknown agent code: $code (known: $AGENTS)"
+  contains "$REQUESTED" "$code" || REQUESTED="$REQUESTED $code"
+done
+
+# --- Active request and reviewers -------------------------------------------
+
+REQ_DIR=""
+for dir in .reviews/OPEN_request_*/; do
+  [ -d "$dir" ] || continue
+  [ -z "$REQ_DIR" ] || die "several .reviews/OPEN_request_* folders; rename finished ones to DONE_request_*"
+  REQ_DIR="${dir%/}"
+done
+[ -n "$REQ_DIR" ] || die "no .reviews/OPEN_request_<slug>/ folder; create one with a request.md first"
+[ -f "$REQ_DIR/request.md" ] || die "missing $REQ_DIR/request.md"
+
+SELECTED=""
+if [ "$RECHECK" -eq 1 ]; then
+  for dir in "$REQ_DIR"/OPEN_*/; do
+    [ -d "$dir" ] || continue
+    dir="${dir%/}"; code="${dir##*/OPEN_}"; code="${code%%_*}"
+    case "$(latest_md "$dir")" in *_reply.md) ;; *) continue ;; esac
+    is_agent "$code" || continue
+    [ -z "$REQUESTED" ] || contains "$REQUESTED" "$code" || continue
+    contains "$SELECTED" "$code" || SELECTED="$SELECTED $code"
+  done
+  if [ -z "$SELECTED" ]; then echo "Nothing to recheck."; print_status || true; exit 0; fi
+elif [ -n "$REQUESTED" ]; then
+  SELECTED="$REQUESTED"
+else
+  for code in $AGENTS; do
+    if [ "$code" != "$SELF" ] && is_installed "$code"; then SELECTED="$SELECTED $code"; fi
+  done
+  [ -n "$SELECTED" ] || die "no reviewer CLI found in PATH"
+fi
+
+for code in $SELECTED; do
+  is_installed "$code" || die "$(agent_bin "$code") not found in PATH (reviewer $code)"
+done
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  for code in $SELECTED; do
+    agent_cmd "$code" "$(build_prompt "$code")"
+    echo "--- $code ---"; printf '%q ' "${CMD[@]}"; echo
+  done
+  exit 0
+fi
+
+# --- Run --------------------------------------------------------------------
+
+ignore_reviews
+LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/peer-review.XXXXXXXX")"
+touch "$LOG_DIR/start"
+BEFORE="$(fingerprint)"
+
+PIDS=""
+trap '[ -z "$PIDS" ] || kill $PIDS 2>/dev/null || true' EXIT
+trap 'exit 130' INT TERM
+for code in $SELECTED; do
+  agent_cmd "$code" "$(build_prompt "$code")"
+  "${CMD[@]}" </dev/null >"$LOG_DIR/$code.out" 2>"$LOG_DIR/$code.log" &
+  PIDS="$PIDS $!"
+done
+
+RC=0
+set -- $PIDS
+for code in $SELECTED; do
+  rc=0; wait "$1" || rc=$?; shift
+  echo "=== $code (exit $rc) ==="
+  if [ -s "$LOG_DIR/$code.out" ]; then cat "$LOG_DIR/$code.out"; else tail -n 30 "$LOG_DIR/$code.log"; fi
+  echo
+  if [ "$rc" -ne 0 ]; then
+    RC=1
+  elif [ -z "$(find "$REQ_DIR" -type f -path "*_${code}_*/*_review.md" -newer "$LOG_DIR/start")" ]; then
+    echo "Error: $code exited 0 without writing a *_review.md" >&2
+    RC=1
+  fi
+done
+trap - EXIT INT TERM
+
+if [ "$BEFORE" != "$(fingerprint)" ]; then
+  echo "Error: the repository changed outside .reviews/ during the review" >&2
+  git status -s >&2
+  RC=3
+fi
+
+print_status || true
+if [ "$RC" -eq 0 ]; then rm -rf "$LOG_DIR"; else echo "Logs kept at $LOG_DIR" >&2; fi
+exit "$RC"
