@@ -51,6 +51,7 @@ Repo code and `request.md` are read-only for you. Write only in your own folders
 Read `request.md`, then the repository's own guidance (`AGENTS.md`, `CLAUDE.md` or similar) and whatever it links that concerns the changed files. Run non-destructive checks when useful, such as linters, syntax checks and `git diff --check`.
 
 **First review**
+- Look for bugs, and for code smell in the change and in the code around it: copies, dead code, needless special cases, workarounds, names that no longer fit. Old smell counts too. Say that it is old, and suggest a fix only if it makes the code smaller or clearer.
 - For each finding, write `OPEN_<your code>_<slug>/01_review.md`: severity, `path:line`, what fails, a suggested fix, and what you checked.
 - With no findings, write `DONE_<your code>_<slug>/01_review.md` with `Verdict: DONE`.
 
