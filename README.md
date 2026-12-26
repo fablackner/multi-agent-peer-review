@@ -36,16 +36,28 @@ Tell your agent:
 
 The skill describes the full loop in [`SKILL.md`](skills/multi-agent-peer-review/SKILL.md). The runner also works by hand; see `scripts/peer-review --help`.
 
+## Choose models and permissions
+
+By default each reviewer uses the model from its own settings and the permissions listed under [Before you run it](#before-you-run-it). To change that, create `~/.config/peer-review/config`. It is a bash file, and each line replaces the default options of one agent:
+
+```sh
+CDX_ARGS=(-s workspace-write -m gpt-6.3-astra --effort high)
+CLA_ARGS=(--permission-mode acceptEdits --permission-prompts none --allowedTools "Read,Glob,Grep,Write,Edit,Bash" --model opus)
+AGY_ARGS=(--mode auto --model gemini-4-neon-high)
+```
+
+If you leave out the permission options, the permissions from the agent's own user settings apply. `peer-review --dry-run` prints the resulting commands.
+
 ## Before you run it
 
-- Reviewers run unattended. Codex runs in its `workspace-write` sandbox, Claude Code may use `Bash` and edit files without asking, and Antigravity runs in `auto` mode. Only review repositories you trust.
+- Reviewers run unattended. By default, Codex runs in its `workspace-write` sandbox, Claude Code may use `Bash` and edit files without asking, and Antigravity runs in `auto` mode. Only review repositories you trust.
 - The runner compares the git state before and after each review and exits with `3` if anything changed. It cannot prevent a change, and it does not see ignored files or anything outside the repository.
 - Each reviewer sends code to its provider and uses your account there.
 - On its first run in a repository, the runner adds `.reviews/` to `.git/info/exclude` unless it is already ignored.
 
 ## Add an agent
 
-Add its code to `AGENTS`, `agent_info` and `agent_cmd` at the top of [`scripts/peer-review`](skills/multi-agent-peer-review/scripts/peer-review), then to `usage` and the code list in `SKILL.md`. The CLI needs a non-interactive mode that can read the repository and write files.
+Add its code to `AGENTS`, its options, and a line each in `agent_info` and `agent_cmd` at the top of [`scripts/peer-review`](skills/multi-agent-peer-review/scripts/peer-review), then to `usage` and the code list in `SKILL.md`. The CLI needs a non-interactive mode that can read the repository and write files.
 
 ## License
 

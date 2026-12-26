@@ -6,9 +6,15 @@ set -euo pipefail
 SKILL_FILE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/SKILL.md"
 
 # --- Agents -----------------------------------------------------------------
-# To add one: append its code to AGENTS and add a line to agent_info and agent_cmd.
+# To add one: append its code to AGENTS, set its options, and add a line to agent_info and agent_cmd.
 
 AGENTS="cdx cla agy"
+
+# Options for each agent. CONFIG is a bash file that can replace them.
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/peer-review/config"
+CDX_ARGS=(-s workspace-write)
+CLA_ARGS=(--permission-mode acceptEdits --permission-prompts none --allowedTools "Read,Glob,Grep,Write,Edit,Bash")
+AGY_ARGS=(--mode auto)
 
 agent_info() { # code -> "binary|display name"
   case "$1" in
@@ -19,12 +25,11 @@ agent_info() { # code -> "binary|display name"
   esac
 }
 
-agent_cmd() { # code prompt -> sets CMD
+agent_cmd() { # code prompt -> sets CMD; bash 3.2 needs the ${X[@]+...} for an empty list
   case "$1" in
-    cdx) CMD=(codex exec --ephemeral -s workspace-write -C "$REPO_ROOT" "$2") ;;
-    cla) CMD=(claude -p --no-session-persistence --permission-mode acceptEdits
-              --permission-prompts none --allowedTools "Read,Glob,Grep,Write,Edit,Bash" -- "$2") ;;
-    agy) CMD=(agy --mode auto -p "$2") ;;
+    cdx) CMD=(codex exec --ephemeral ${CDX_ARGS[@]+"${CDX_ARGS[@]}"} -C "$REPO_ROOT" "$2") ;;
+    cla) CMD=(claude -p --no-session-persistence ${CLA_ARGS[@]+"${CLA_ARGS[@]}"} -- "$2") ;;
+    agy) CMD=(agy ${AGY_ARGS[@]+"${AGY_ARGS[@]}"} -p "$2") ;;
   esac
 }
 
@@ -45,6 +50,8 @@ Options:
   --status          List open findings; exit 0 if there are none, else 1
   --dry-run         Print the commands without running them
   -h, --help        Show this help
+
+Models and permissions of the agents: ~/.config/peer-review/config, see README.md
 
 Exit codes: 0 ok, 1 reviewer failed, 2 usage error, 3 repository was modified
 USAGE
@@ -186,6 +193,8 @@ fi
 for code in $SELECTED; do
   is_installed "$code" || die "$(agent_bin "$code") not found in PATH (reviewer $code)"
 done
+
+[ ! -f "$CONFIG" ] || . "$CONFIG"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   for code in $SELECTED; do

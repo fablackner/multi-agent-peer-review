@@ -43,7 +43,7 @@ Never edit an earlier file or another agent's file. Add the next numbered file i
 4. Run `scripts/peer-review --recheck`. Repeat steps 3 and 4 until every reviewer folder is `DONE_`. If a finding is still disputed after three rounds, ask the user to decide.
 5. Rename `OPEN_request_<slug>` to `DONE_request_<slug>` and summarize the outcome for the user.
 
-Other options: `--status` lists open findings, `--dry-run` prints the commands. Exit code `3` means the repository changed during the review: inspect the changes and tell the user.
+Other options: `--status` lists open findings, `--dry-run` prints the commands. The user's `~/.config/peer-review/config` sets the models and permissions of the reviewers; leave it as it is. Exit code `3` means the repository changed during the review: inspect the changes and tell the user.
 
 ## Reviewer
 Repo code and `request.md` are read-only for you. Write only in your own folders inside `.reviews/OPEN_request_<slug>/`.
