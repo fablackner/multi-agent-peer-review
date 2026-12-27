@@ -46,6 +46,7 @@ Options:
                     agy (Antigravity). Default: every installed one
   --self CODE       Your own code; left out of the default reviewers
   --recheck         Only re-invoke reviewers whose open findings have a new reply
+  --takeover F:T    Hand over open F findings to reviewer T (OPEN_T_F_*) and recheck waiting replies
   --target REF      Git ref or range to review (default: uncommitted work, else HEAD)
   --status          List open findings; exit 0 if there are none, else 1
   --dry-run         Print the commands without running them
@@ -127,15 +128,15 @@ build_prompt() {
 
 # --- Arguments --------------------------------------------------------------
 
-REVIEWERS="" SELF="" TARGET="" RECHECK=0 STATUS=0 DRY_RUN=0
+REVIEWERS="" SELF="" TARGET="" TAKEOVER="" RECHECK=0 STATUS=0 DRY_RUN=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --reviewers=*|--self=*|--target=*) opt="${1%%=*}"; val="${1#*=}"; shift; set -- "$opt" "$val" "$@" ;;
+    --reviewers=*|--self=*|--target=*|--takeover=*) opt="${1%%=*}"; val="${1#*=}"; shift; set -- "$opt" "$val" "$@" ;;
   esac
   case "$1" in
-    --reviewers|--self|--target)
+    --reviewers|--self|--target|--takeover)
       [ -n "${2:-}" ] || die "$1 requires a value"
-      case "$1" in --reviewers) REVIEWERS="$2" ;; --self) SELF="$2" ;; --target) TARGET="$2" ;; esac
+      case "$1" in --reviewers) REVIEWERS="$2" ;; --self) SELF="$2" ;; --target) TARGET="$2" ;; --takeover) TAKEOVER="$2" ;; esac
       shift 2 ;;
     --recheck) RECHECK=1; shift ;;
     --status) STATUS=1; shift ;;
@@ -169,6 +170,63 @@ for dir in .reviews/OPEN_request_*/; do
 done
 [ -n "$REQ_DIR" ] || die "no .reviews/OPEN_request_<slug>/ folder; create one with a request.md first"
 [ -f "$REQ_DIR/request.md" ] || die "missing $REQ_DIR/request.md"
+
+if [ -n "$TAKEOVER" ]; then
+  [ -z "$REVIEWERS" ] || die "--takeover cannot be combined with --reviewers"
+  [ -z "$TARGET" ] || die "--takeover cannot be combined with --target"
+  case "$TAKEOVER" in *:*) ;; *) die "--takeover expects FROM:TO (e.g. cdx:cla)" ;; esac
+  FROM="${TAKEOVER%%:*}"
+  TO="${TAKEOVER#*:}"
+  is_agent "$FROM" || die "unknown agent code: $FROM (known: $AGENTS)"
+  is_agent "$TO" || die "unknown agent code: $TO (known: $AGENTS)"
+  [ "$FROM" != "$TO" ] || die "--takeover source and target must differ"
+  [ -z "$SELF" ] || [ "$TO" != "$SELF" ] || die "cannot take over your own review"
+
+  TO_MOVE=()
+  HAS_WAITING=0
+  for dir in "$REQ_DIR"/OPEN_"${FROM}"_*/; do
+    [ -d "$dir" ] || continue
+    dir="${dir%/}"
+    base="${dir##*/}"
+    slug="${base#OPEN_${FROM}_}"
+    dst="$REQ_DIR/OPEN_${TO}_${FROM}_${slug}"
+    [ ! -e "$dst" ] || die "cannot take over: $dst already exists"
+    TO_MOVE+=("$dir" "$dst")
+    case "$(latest_md "$dir")" in *_reply.md) HAS_WAITING=1 ;; esac
+  done
+
+  if [ "${#TO_MOVE[@]}" -eq 0 ]; then
+    echo "No open $FROM findings to take over."
+    print_status || true
+    exit 0
+  fi
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    i=0
+    while [ "$i" -lt "${#TO_MOVE[@]}" ]; do
+      printf 'mv %q %q\n' "${TO_MOVE[$i]}" "${TO_MOVE[$((i + 1))]}"
+      i=$((i + 2))
+    done
+    if [ "$HAS_WAITING" -eq 1 ]; then
+      is_installed "$TO" || die "$(agent_bin "$TO") not found in PATH (reviewer $TO)"
+      [ ! -f "$CONFIG" ] || . "$CONFIG"
+      RECHECK=1
+      agent_cmd "$TO" "$(build_prompt "$TO")"
+      echo "--- $TO ---"; printf '%q ' "${CMD[@]}"; echo
+    fi
+    exit 0
+  fi
+
+  COUNT=$(( ${#TO_MOVE[@]} / 2 ))
+  i=0
+  while [ "$i" -lt "${#TO_MOVE[@]}" ]; do
+    mv "${TO_MOVE[$i]}" "${TO_MOVE[$((i + 1))]}"
+    i=$((i + 2))
+  done
+  echo "Handed over $COUNT open $FROM finding(s) to $TO."
+  RECHECK=1
+  REQUESTED=" $TO"
+fi
 
 SELECTED=""
 if [ "$RECHECK" -eq 1 ]; then
@@ -229,7 +287,7 @@ for code in $SELECTED; do
   echo
   if [ "$rc" -ne 0 ]; then
     RC=1
-  elif [ -z "$(find "$REQ_DIR" -type f -path "*_${code}_*/*_review.md" -newer "$LOG_DIR/start")" ]; then
+  elif [ -z "$(find "$REQ_DIR" -type f \( -path "$REQ_DIR/OPEN_${code}_*/*_review.md" -o -path "$REQ_DIR/DONE_${code}_*/*_review.md" \) -newer "$LOG_DIR/start")" ]; then
     echo "Error: $code exited 0 without writing a *_review.md" >&2
     RC=1
   fi

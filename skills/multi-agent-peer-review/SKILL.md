@@ -43,7 +43,7 @@ Never edit an earlier file or another agent's file. Add the next numbered file i
 4. Run `scripts/peer-review --recheck`. Repeat steps 3 and 4 until every reviewer folder is `DONE_`. If a finding is still disputed after three rounds, ask the user to decide.
 5. Rename `OPEN_request_<slug>` to `DONE_request_<slug>` and summarize the outcome for the user.
 
-Other options: `--status` lists open findings, `--dry-run` prints the commands. The user's `~/.config/peer-review/config` sets the models and permissions of the reviewers; leave it as it is. Exit code `3` means the repository changed during the review: inspect the changes and tell the user.
+Other options: `--status` lists open findings, `--takeover <from>:<to>` renames every `OPEN_<from>_<slug>` in the active request to `OPEN_<to>_<from>_<slug>` and rechecks waiting replies with `<to>` (useful when `<from>` hits quota or is unavailable), `--dry-run` prints the commands without running them. The user's `~/.config/peer-review/config` sets the models and permissions of the reviewers; leave it as it is. Exit code `3` means the repository changed during the review: inspect the changes and tell the user.
 
 ## Reviewer
 Repo code and `request.md` are read-only for you. Write only in your own folders inside `.reviews/OPEN_request_<slug>/`.
@@ -57,6 +57,6 @@ Read `request.md`, then the repository's own guidance (`AGENTS.md`, `CLAUDE.md` 
 
 **Recheck**
 
-Look only at your `OPEN_` folders whose latest file is a `*_reply.md`. Read the reply and the diff, then write the next `<NN>_review.md`:
+Look only at your `OPEN_` folders whose latest file is a `*_reply.md`. A folder named `OPEN_<your code>_<prev>_<slug>` was handed over from `<prev>`: read the full thread, judge the latest reply on its own merits, and rename it to `DONE_<your code>_<prev>_<slug>` if settled. Read the reply and the diff, then write the next `<NN>_review.md`:
 - Fixed, or the push back is sound: write `Verdict: DONE` and rename the folder from `OPEN_` to `DONE_`.
 - Still a problem: explain what remains and leave the folder `OPEN_`.
